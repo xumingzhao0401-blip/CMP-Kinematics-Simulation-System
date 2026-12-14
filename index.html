@@ -92,10 +92,11 @@
         <h1>
             <i class="fas fa-microchip" style="color:var(--primary);"></i>
             CMP 全栈运动学仿真系统
-            <small>v2.3 (Recipes & Spirograph)</small>
+            <small>v2.4 (Directionality &amp; Phase-Lock)</small>
         </h1>
         <div style="display:flex;flex-wrap:wrap;justify-content:center;gap:12px;margin-top:6px;">
             <span class="badge"><i class="fas fa-chart-line"></i> 实时 NUV 分析</span>
+            <span class="badge" style="background:#fef3c7;color:#b45309;"><i class="fas fa-compass"></i> 方向性偏磨 / 锁相</span>
             <span class="badge"><i class="fas fa-bug"></i> Defect 溯源</span>
             <span class="badge"><i class="fas fa-circle"></i> Pad 万花尺轨迹</span>
             <span class="badge" style="background:#fce7f3;color:#be185d;"><i class="fas fa-laser"></i> EPD 激光追踪</span>
@@ -126,6 +127,7 @@
                         <option value="oxide">标准氧化物 CMP (Platen 93 / Head 87)</option>
                         <option value="cu_step1">铜抛光 Cu Step 1 (Platen 60 / Head 55)</option>
                         <option value="low_p">低压缓抛 (Platen 30 / Head 20)</option>
+                        <option value="matched">同速对照 (Platen 93 / Head 93 · 锁相演示)</option>
                     </select>
                 </div>
             </div>
@@ -182,6 +184,9 @@
                         <input type="range" id="slider-w-time" min="10" max="300" value="60" step="5" />
                     </div>
                     <button id="btn-wafer-predict" class="btn-fast"><i class="fas fa-play"></i> 生成 Wafer 径向切削剖面</button>
+                    <button id="btn-compare" class="btn-fast" style="margin-top:8px;background:#b45309;"><i class="fas fa-balance-scale"></i> 93/93 vs 93/87 对照 (60 s)</button>
+                    <div id="compare-result" style="display:none;margin-top:10px;font-size:12.5px;line-height:1.55;color:#334155;"></div>
+                    <p style="margin:8px 0 0;font-size:12px;color:#64748b;">对照为隔离变量：e 固定于当前中心距、无 sweep。同速 NU 最优但轨迹锁相；转速差铺开轨迹，代价是方向性偏磨。</p>
                 </div>
             </div>
 
@@ -252,11 +257,21 @@
                 <div class="metric-card highlight" id="card-result">
                     <span id="lbl-result">非均匀度 (NU)</span><span class="metric-value" id="res-result">0.00 %</span>
                 </div>
+                <div class="metric-card" id="card-bias" title="|⟨v⟩|/⟨|v|⟩ 边缘平均；运行数圈后趋于稳态，同速时随时间衰减至 0">
+                    <span>方向性偏磨率 (边缘)</span><span class="metric-value" id="res-bias">—</span>
+                </div>
+                <div class="metric-card" id="card-phase">
+                    <span>转速比 / 相位周期</span><span class="metric-value" id="res-phase" style="font-size:14px;">—</span>
+                </div>
             </div>
         </div>
 
         <div class="visualization">
             <div id="view-nuv" class="view-content active">
+                <div style="display:flex;gap:8px;justify-content:center;margin-bottom:10px;">
+                    <button id="btn-mode-removal" class="btn-outline" style="flex:0 0 auto;padding:6px 18px;background:#2563eb;color:#fff;border-color:#2563eb;">去除量 |v|</button>
+                    <button id="btn-mode-bias" class="btn-outline" style="flex:0 0 auto;padding:6px 18px;">方向性偏磨率 |⟨v⟩|/⟨|v|⟩</button>
+                </div>
                 <canvas id="canvasNuv" width="820" height="820"></canvas>
                 <div class="legend">
                     <span id="leg-min-nuv">去除慢</span><div class="color-bar"></div><span id="leg-max-nuv">去除快</span>
@@ -305,7 +320,7 @@
                 defect: { radius: 200 }, epd: { radius: 190, duration: 5 }, predict: { waferTime: 60 },
                 time: { nuv: 0, defect: 0, pad: 0 }, grids: { wafer: [], pad: [] }, scratch: [], epdPoints: [], epdData: [], 
                 diskPath: [], // 新增：保存修整盘相对运动轨迹
-                activeTab: 'tab-nuv'
+                activeTab: 'tab-nuv', nuvMode: 'removal'
             };
 
             const $ = id => document.getElementById(id);
@@ -341,6 +356,11 @@
                     setSlider('slider-wc', 'val-wc', 55); state.wafer.rpm = 55;
                     $('select-profile').value = 'sine'; state.wafer.profile = 'sine';
                     $('select-disk-profile').value = 'sine'; state.disk.profile = 'sine';
+                } else if (val === 'matched') {
+                    setSlider('slider-wp', 'val-wp', 93); state.platen.rpm = 93;
+                    setSlider('slider-wc', 'val-wc', 93); state.wafer.rpm = 93;
+                    $('select-profile').value = 'linear'; state.wafer.profile = 'linear';
+                    $('select-disk-profile').value = 'linear'; state.disk.profile = 'linear';
                 } else if (val === 'low_p') {
                     setSlider('slider-wp', 'val-wp', 30); state.platen.rpm = 30;
                     setSlider('slider-wc', 'val-wc', 20); state.wafer.rpm = 20;
@@ -371,7 +391,7 @@
                 const g = []; const R = PHYS.R_wafer; const step = R === 150 ? 4 : 3;
                 for (let x = -R; x <= R; x += step) {
                     for (let y = -R; y <= R; y += step) {
-                        if (x * x + y * y <= R * R) g.push({ x, y, accumV: 0, r: Math.sqrt(x * x + y * y) });
+                        if (x * x + y * y <= R * R) g.push({ x, y, accumV: 0, accumVx: 0, accumVy: 0, r: Math.sqrt(x * x + y * y) });
                     }
                 }
                 return g;
@@ -421,6 +441,35 @@
             function getDiskE0() { return (state.disk.inner + state.disk.outer) / 2; }
             function getDiskAmp() { return (state.disk.outer - state.disk.inner) / 2; }
 
+            // 相对速度在 Wafer 自身坐标系中的分量：均匀旋转项 + (wp-wc) 切向恒定偏置项
+            // 标量 |v| 与原公式一致；矢量时间平均只剩偏置项，即方向性偏磨的来源
+            function accumWaferPoint(pt, wp, wc, e_w, t, dt) {
+                const rel_w = wp - wc;
+                const vx = wp * e_w * Math.sin(wc * t) - rel_w * pt.y;
+                const vy = wp * e_w * Math.cos(wc * t) + rel_w * pt.x;
+                pt.accumV += Math.sqrt(vx * vx + vy * vy) * dt;
+                pt.accumVx += vx * dt; pt.accumVy += vy * dt;
+            }
+            function biasRatio(pt) { return pt.accumV > 0 ? Math.sqrt(pt.accumVx ** 2 + pt.accumVy ** 2) / pt.accumV : 0; }
+            function gcd(a, b) { return b === 0 ? a : gcd(b, a % b); }
+            function updateBiasMetrics() {
+                const g = state.grids.wafer, t = state.time.nuv;
+                const biasEl = $('res-bias'), phaseEl = $('res-phase');
+                if (g && g.length && t > 0.5) {
+                    const edge = g.filter(pt => pt.r > 0.9 * PHYS.R_wafer);
+                    const avg = edge.reduce((sum, pt) => sum + biasRatio(pt), 0) / (edge.length || 1);
+                    biasEl.textContent = (avg * 100).toFixed(2) + ' %';
+                    biasEl.style.color = avg > 0.02 ? '#b45309' : '';
+                } else biasEl.textContent = '—';
+                const wpR = Math.round(state.platen.rpm), wcR = Math.round(state.wafer.rpm), dR = Math.abs(wpR - wcR);
+                if (dR === 0) { phaseEl.textContent = wpR + ':' + wcR + ' 锁相 ∞'; phaseEl.style.color = '#dc2626'; }
+                else {
+                    const g0 = gcd(wpR, wcR);
+                    phaseEl.textContent = (wpR / g0) + ':' + (wcR / g0) + ' · ' + (60 / dR).toFixed(1) + ' s';
+                    phaseEl.style.color = '';
+                }
+            }
+
             function renderNuv(forceProfile) {
                 const g = state.grids.wafer; if (!g || g.length === 0) return;
                 const t = state.time.nuv || 0.001, wp = state.platen.rpm * Math.PI / 30, wc = state.wafer.rpm * Math.PI / 30;
@@ -442,17 +491,44 @@
                 const e_w = getSweepPos(state.time.nuv, getWaferE0(), getWaferAmp(), state.wafer.profile);
                 ctx2.translate(mapX(e_w), mapY(0)); ctx2.rotate(-wc * state.time.nuv);
                 const range = maxAvg - minAvg || 1;
-                
+                const biasMode = state.nuvMode === 'bias';
+                let maxBias = 0.001;
+                if (biasMode) for (const pt of g) maxBias = Math.max(maxBias, biasRatio(pt));
+
                 const dotSize = PHYS.R_wafer === 150 ? 5 : 4;
                 for (const pt of g) {
-                    const ratio = clamp((pt.accumV / t - minAvg) / range, 0, 1);
+                    const ratio = biasMode ? clamp(biasRatio(pt) / maxBias, 0, 1)
+                                           : clamp((pt.accumV / t - minAvg) / range, 0, 1);
                     ctx2.fillStyle = `hsl(${(1 - ratio) * 240}, 100%, 50%)`;
                     ctx2.fillRect(pt.x - dotSize/2, pt.y - dotSize/2, dotSize, dotSize);
+                }
+                if (biasMode && t > 0.5) {
+                    // 矢量平均方向箭头 (Wafer 坐标系)：转速差时呈恒定切向涡旋，同速时趋于消失
+                    ctx2.strokeStyle = 'rgba(15,23,42,0.85)'; ctx2.fillStyle = 'rgba(15,23,42,0.85)'; ctx2.lineWidth = 1.6;
+                    const stepA = PHYS.R_wafer === 150 ? 30 : 20;
+                    for (const pt of g) {
+                        if (pt.x % stepA !== 0 || pt.y % stepA !== 0 || pt.r < 10) continue;
+                        const mx = pt.accumVx / t, my = pt.accumVy / t, mag = Math.sqrt(mx * mx + my * my);
+                        if (mag < 5) continue;
+                        const len = clamp(mag / 6, 4, 26), ux = mx / mag, uy = my / mag;
+                        const x2 = pt.x + ux * len, y2 = pt.y + uy * len;
+                        ctx2.beginPath(); ctx2.moveTo(pt.x, pt.y); ctx2.lineTo(x2, y2); ctx2.stroke();
+                        ctx2.beginPath(); ctx2.moveTo(x2, y2);
+                        ctx2.lineTo(x2 - ux * 5 - uy * 3, y2 - uy * 5 + ux * 3);
+                        ctx2.lineTo(x2 - ux * 5 + uy * 3, y2 - uy * 5 - ux * 3);
+                        ctx2.closePath(); ctx2.fill();
+                    }
                 }
                 ctx2.beginPath(); ctx2.arc(0, 0, PHYS.R_wafer, 0, 2 * Math.PI);
                 ctx2.lineWidth = 3; ctx2.strokeStyle = '#0f172a'; ctx2.stroke(); ctx2.restore();
 
-                el.legMinNuv.textContent = `去除慢 ${(minAvg/1000).toFixed(2)} m/s`; el.legMaxNuv.textContent = `去除快 ${(maxAvg/1000).toFixed(2)} m/s`;
+                if (biasMode) {
+                    el.legMinNuv.textContent = '偏磨率 0% (各向同性)';
+                    el.legMaxNuv.textContent = `偏磨率 ${(maxBias * 100).toFixed(1)}% (方向恒定)`;
+                } else {
+                    el.legMinNuv.textContent = `去除慢 ${(minAvg/1000).toFixed(2)} m/s`; el.legMaxNuv.textContent = `去除快 ${(maxAvg/1000).toFixed(2)} m/s`;
+                }
+                updateBiasMetrics();
                 if (forceProfile) { $('canvasWaferProfile').style.display = 'block'; $('lbl-wafer-profile').style.display = 'block'; drawProfile1D(ctx.waferProf, g, PHYS.R_wafer, 4, minAvg, maxAvg, t, 'accumV'); }
             }
 
@@ -490,11 +566,7 @@
                 if (!state.grids.wafer || state.grids.wafer.length === 0) return;
                 const wp = state.platen.rpm * Math.PI / 30, wc = state.wafer.rpm * Math.PI / 30;
                 const e_w = getSweepPos(state.time.nuv, getWaferE0(), getWaferAmp(), state.wafer.profile);
-                const tc = -wc * state.time.nuv, cos_tc = Math.cos(tc), sin_tc = Math.sin(tc), rel_w = wp - wc;
-                for (const pt of state.grids.wafer) {
-                    const xt = pt.x * cos_tc - pt.y * sin_tc, yt = pt.x * sin_tc + pt.y * cos_tc;
-                    pt.accumV += Math.sqrt((-rel_w * yt)**2 + (wp * e_w + rel_w * xt)**2) * dt;
-                }
+                for (const pt of state.grids.wafer) accumWaferPoint(pt, wp, wc, e_w, state.time.nuv, dt);
                 el.resE.textContent = e_w.toFixed(1) + ' mm'; el.resTime.textContent = state.time.nuv.toFixed(1) + ' s'; renderNuv(false);
             }
 
@@ -662,6 +734,8 @@
                 $('panel-wafer-controls').style.display = tabId === 'tab-pad' ? 'none' : 'block'; $('panel-wafer-predict').style.display = tabId === 'tab-nuv' ? 'block' : 'none';
                 $('panel-defect-controls').style.display = tabId === 'tab-defect' ? 'block' : 'none'; $('panel-disk-controls').style.display = tabId === 'tab-pad' ? 'block' : 'none'; $('panel-epd-controls').style.display = tabId === 'tab-epd' ? 'block' : 'none';
 
+                $('card-bias').style.display = tabId === 'tab-nuv' ? 'flex' : 'none';
+                $('card-phase').style.display = tabId === 'tab-nuv' ? 'flex' : 'none';
                 if (tabId === 'tab-pad') { el.lblPos.textContent = 'Disk 中心 e_d(t)'; el.lblResult.textContent = 'Pad WNU'; $('card-result').style.display = 'flex'; } else if (tabId === 'tab-defect' || tabId === 'tab-epd') { el.lblPos.textContent = 'Wafer 中心 e_w(t)'; $('card-result').style.display = 'none'; } else { el.lblPos.textContent = 'Wafer 中心 e_w(t)'; el.lblResult.textContent = '非均匀度 (NU)'; $('card-result').style.display = 'flex'; }
                 if (tabId === 'tab-epd') generateEpdData(); if (tabId === 'tab-nuv') renderNuv(true); if (tabId === 'tab-defect') renderDefect(); if (tabId === 'tab-pad') updatePadWear(0, true);
             }
@@ -680,7 +754,7 @@
                 if (state.simulation.isComputing) return;
                 const tab = state.activeTab; let csv = '', filename = '';
                 if (tab === 'tab-nuv') {
-                    csv = 'x,y,removal_rate\n'; state.grids.wafer.forEach(pt => csv += `${pt.x},${pt.y},${pt.accumV/(state.time.nuv||0.001)}\n`); filename = `wafer_profile_${Date.now()}.csv`;
+                    csv = 'x,y,removal_rate,bias_ratio\n'; state.grids.wafer.forEach(pt => csv += `${pt.x},${pt.y},${pt.accumV/(state.time.nuv||0.001)},${biasRatio(pt).toFixed(5)}\n`); filename = `wafer_profile_${Date.now()}.csv`;
                 } else if (tab === 'tab-pad') {
                     csv = 'x,y,wear_rate\n'; state.grids.pad.forEach(pt => csv += `${pt.x},${pt.y},${pt.accumWear/(state.time.pad||0.001)}\n`); filename = `pad_profile_${Date.now()}.csv`;
                 } else if (tab === 'tab-epd') {
@@ -713,11 +787,7 @@
                             for (; currentStep < end; currentStep++) {
                                 state.time.nuv += dt;
                                 const e_w = getSweepPos(state.time.nuv, getWaferE0(), getWaferAmp(), state.wafer.profile);
-                                const tc = -wc * state.time.nuv, cos_tc = Math.cos(tc), sin_tc = Math.sin(tc), rel_w = wp - wc;
-                                for (const pt of state.grids.wafer) {
-                                    const xt = pt.x * cos_tc - pt.y * sin_tc, yt = pt.x * sin_tc + pt.y * cos_tc;
-                                    pt.accumV += Math.sqrt((-rel_w * yt)**2 + (wp * e_w + rel_w * xt)**2) * dt;
-                                }
+                                for (const pt of state.grids.wafer) accumWaferPoint(pt, wp, wc, e_w, state.time.nuv, dt);
                             }
                             if (currentStep < totalSteps) {
                                 requestAnimationFrame(computeChunk);
@@ -762,6 +832,68 @@
                         }
                         computeChunk();
                     });
+                });
+            });
+
+            function setNuvMode(mode) {
+                state.nuvMode = mode;
+                const on = 'background:#2563eb;color:#fff;border-color:#2563eb;';
+                $('btn-mode-removal').style.cssText = 'flex:0 0 auto;padding:6px 18px;' + (mode === 'removal' ? on : '');
+                $('btn-mode-bias').style.cssText = 'flex:0 0 auto;padding:6px 18px;' + (mode === 'bias' ? on : '');
+                renderNuv(false);
+            }
+            $('btn-mode-removal').addEventListener('click', () => setNuvMode('removal'));
+            $('btn-mode-bias').addEventListener('click', () => setNuvMode('bias'));
+
+            // 93/93 vs 93/87 对照：e 固定、无 sweep，60 s 积分；含 pad 异物划痕覆盖率
+            function compareConfig(wpRpm, wcRpm) {
+                const wp = wpRpm * Math.PI / 30, wc = wcRpm * Math.PI / 30, e = getWaferE0(), R = PHYS.R_wafer;
+                const T = 60, dt = 0.01, pts = [];
+                for (let x = -R; x <= R; x += 10) for (let y = -R; y <= R; y += 10)
+                    if (x * x + y * y <= R * R) pts.push({ x, y, r: Math.sqrt(x * x + y * y), accumV: 0, accumVx: 0, accumVy: 0 });
+                const defectR = state.defect.radius, bins = new Set(); let binTotal = 0;
+                for (let bx = -R; bx < R; bx += 6) for (let by = -R; by < R; by += 6)
+                    if (bx * bx + by * by <= R * R) binTotal++;
+                let prevScratch = null;
+                for (let i = 0; i < T / dt; i++) {
+                    const t = i * dt;
+                    for (const pt of pts) accumWaferPoint(pt, wp, wc, e, t, dt);
+                    const gx = defectR * Math.cos(wp * t) - e, gy = defectR * Math.sin(wp * t);
+                    const lx = gx * Math.cos(wc * t) + gy * Math.sin(wc * t);
+                    const ly = -gx * Math.sin(wc * t) + gy * Math.cos(wc * t);
+                    const cur = (lx * lx + ly * ly <= R * R) ? { x: lx, y: ly } : null;
+                    if (cur && prevScratch) {
+                        // 沿划痕线段插值填格，避免采样步长漏格低估覆盖率
+                        const seg = Math.hypot(cur.x - prevScratch.x, cur.y - prevScratch.y);
+                        const n = Math.max(1, Math.floor(seg / 3));
+                        for (let k = 0; k <= n; k++) {
+                            const x = prevScratch.x + (cur.x - prevScratch.x) * k / n;
+                            const y = prevScratch.y + (cur.y - prevScratch.y) * k / n;
+                            if (x * x + y * y <= R * R) bins.add(Math.floor((x + R) / 6) + ',' + Math.floor((y + R) / 6));
+                        }
+                    }
+                    prevScratch = cur;
+                }
+                const avgs = pts.map(pt => pt.accumV / T), mean = avgs.reduce((a, b) => a + b, 0) / avgs.length;
+                const nu = Math.sqrt(avgs.reduce((s, a) => s + (a - mean) ** 2, 0) / avgs.length) / mean * 100;
+                const edge = pts.filter(pt => pt.r > 0.9 * R);
+                const bias = edge.reduce((s, pt) => s + biasRatio(pt), 0) / edge.length * 100;
+                return { nu, bias, coverage: bins.size / binTotal * 100, meanV: mean / 1000 };
+            }
+            $('btn-compare').addEventListener('click', () => {
+                withLoading($('btn-compare'), async () => {
+                    const a = compareConfig(93, 93), b = compareConfig(93, 87);
+                    const row = (label, va, vb) => `<tr><td style="padding:3px 6px;">${label}</td><td style="padding:3px 6px;text-align:right;font-weight:600;">${va}</td><td style="padding:3px 6px;text-align:right;font-weight:600;">${vb}</td></tr>`;
+                    $('compare-result').innerHTML =
+                        `<table style="width:100%;border-collapse:collapse;background:#fff;border:1px solid #e2e8f0;border-radius:8px;">` +
+                        `<tr style="background:#f8fafc;"><td style="padding:3px 6px;">指标 (60 s, e=${getWaferE0().toFixed(0)} mm)</td><td style="padding:3px 6px;text-align:right;">93/93 同速</td><td style="padding:3px 6px;text-align:right;">93/87 量产</td></tr>` +
+                        row('速度 NU (σ/均值)', a.nu.toFixed(3) + ' %', b.nu.toFixed(3) + ' %') +
+                        row('边缘方向性偏磨率', a.bias.toFixed(2) + ' %', b.bias.toFixed(2) + ' %') +
+                        row('异物划痕覆盖率', a.coverage.toFixed(1) + ' %', b.coverage.toFixed(1) + ' %') +
+                        row('平均相对速度', a.meanV.toFixed(3) + ' m/s', b.meanV.toFixed(3) + ' m/s') +
+                        row('相位周期', '∞ 锁相', '10.0 s') +
+                        `</table><p style="margin:6px 0 0;">读法：同速标量 NU 严格为零、偏磨率为零，但划痕轨迹闭合重复描深；错开 6 rpm 后 NU 几乎不变，换来轨迹铺开，代价是边缘约 5% 的恒定切向偏置。</p>`;
+                    $('compare-result').style.display = 'block';
                 });
             });
 
